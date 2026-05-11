@@ -1,0 +1,254 @@
+@page "/ui-review"
+@rendermode InteractiveServer
+@using testPlaywight.Services
+@inject PlaywrightSnapshotService SnapshotService
+@inject SiteDiscoveryService DiscoveryService
+@inject IAiReviewClient AiReviewClient
+
+<PageTitle>UI Review</PageTitle>
+
+<h1>UI Review</h1>
+
+<div class="mb-3">
+    <label class="form-label">URL</label>
+    <input class="form-control" @bind="Url" @bind:event="oninput" placeholder="https://example.com" />
+    <div class="form-text">Bạn có thể nhập domain (vd: example.com) hoặc full URL.</div>
+</div>
+
+<div class="row g-3 align-items-end mb-3">
+    <div class="col-12 col-md-3">
+        <label class="form-label">Giới hạn số trang (max)</label>
+        <input class="form-control" type="number" min="1" max="100" @bind="MaxPages" />
+    </div>
+    <div class="col-12 col-md-3">
+        <label class="form-label">Độ sâu crawl</label>
+        <input class="form-control" type="number" min="0" max="5" @bind="MaxDepth" />
+        <div class="form-text">0: chỉ URL nhập, 1: lấy link từ trang đầu, 2+: crawl sâu hơn.</div>
+    </div>
+    <div class="col-12 col-md-8">
+        <div class="d-flex gap-2 flex-wrap">
+            <button class="btn btn-outline-primary" @onclick="DiscoverAsync" disabled="@IsBusy">Tự crawl (robots/sitemap/menu)</button>
+            <button class="btn btn-primary" @onclick="CaptureSelectedAsync" disabled="@IsBusy || DiscoveredUrls.Count == 0">Chụp màn + Review</button>
+        </div>
+    </div>
+</div>
+
+@if (!string.IsNullOrWhiteSpace(Error))
+{
+    <div class="alert alert-danger">@Error</div>
+}
+
+@if (IsBusy)
+{
+    <div class="alert alert-info">Đang xử lý...</div>
+}
+
+@if (DiscoveredUrls.Count > 0)
+{
+    <h2 class="h4">Danh sách trang (đã crawl)</h2>
+
+    <div class="d-flex gap-2 mb-2">
+        <button class="btn btn-sm btn-outline-secondary" @onclick="SelectAll">Chọn tất</button>
+        <button class="btn btn-sm btn-outline-secondary" @onclick="SelectNone">Bỏ chọn</button>
+        <div class="ms-auto text-muted">@SelectedCount/@DiscoveredUrls.Count</div>
+    </div>
+
+    <div class="border rounded p-2" style="max-height: 260px; overflow:auto;">
+        @foreach (var item in DiscoveredUrls)
+        {
+            <div class="form-check">
+                <input class="form-check-input" type="checkbox" @bind="item.Selected" id="@item.Id" />
+                <label class="form-check-label" for="@item.Id">@item.Url</label>
+            </div>
+        }
+    </div>
+}
+
+@if (Results.Count > 0)
+{
+    <h2 class="h4 mt-4">Kết quả</h2>
+
+    @foreach (var result in Results)
+    {
+        <div class="border rounded p-3 mb-4">
+            <h3 class="h5 mb-0">@result.Url</h3>
+
+            <div class="mt-3">
+                <div class="row g-3">
+                    @foreach (var vp in result.Snapshot.Viewports)
+                    {
+                        <div class="col-12 col-lg-4">
+                            <div class="text-muted mb-1">@vp.ViewportName (@vp.Width x @vp.Height)</div>
+                            <img class="img-fluid border" src="@ToDataUrl(vp.ScreenshotPng)" alt="@vp.ViewportName" />
+                        </div>
+                    }
+                </div>
+            </div>
+
+            <h4 class="h6 mt-3">AI Review</h4>
+            <pre class="border p-3 bg-light" style="white-space:pre-wrap">@result.AiFeedback</pre>
+
+            <details class="mt-2">
+                <summary>HTML (Desktop - truncated)</summary>
+                <pre class="border p-3 bg-light" style="white-space:pre-wrap">@result.DesktopHtmlPreview</pre>
+            </details>
+        </div>
+    }
+}
+
+@code {
+    private string Url { get; set; } = string.Empty;
+    private int MaxPages { get; set; } = 25;
+    private int MaxDepth { get; set; } = 2;
+
+    private bool IsDiscovering { get; set; }
+    private bool IsCapturing { get; set; }
+    private bool IsBusy => IsDiscovering || IsCapturing;
+
+    private string? Error { get; set; }
+    private List<DiscoveredUrlItem> DiscoveredUrls { get; set; } = new();
+    private List<PageResult> Results { get; set; } = new();
+
+    private int SelectedCount => DiscoveredUrls.Count(x => x.Selected);
+
+    private static readonly ViewportPreset[] Viewports =
+    {
+        new("Mobile", 390, 844),
+        new("Tablet", 820, 1180),
+        new("Desktop", 1440, 900),
+    };
+
+    private async Task DiscoverAsync()
+    {
+        Error = null;
+        Results = new();
+        DiscoveredUrls = new();
+
+        if (string.IsNullOrWhiteSpace(Url))
+        {
+            Error = "Vui lòng nhập URL.";
+            return;
+        }
+
+        IsDiscovering = true;
+        try
+        {
+            var discovered = await DiscoveryService.DiscoverImportantPagesAsync(
+                Url,
+                Math.Clamp(MaxPages, 1, 100),
+                Math.Clamp(MaxDepth, 0, 5));
+            DiscoveredUrls = discovered
+                .Select(u => new DiscoveredUrlItem(u) { Selected = true })
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            Error = ex.Message;
+        }
+        finally
+        {
+            IsDiscovering = false;
+        }
+    }
+
+    private async Task CaptureSelectedAsync()
+    {
+        Error = null;
+        Results = new();
+
+        if (DiscoveredUrls.Count == 0)
+        {
+            Error = "Chưa có danh sách trang. Hãy bấm Tự crawl trước.";
+            return;
+        }
+
+        var selected = DiscoveredUrls.Where(x => x.Selected).Select(x => x.Url).ToArray();
+        if (selected.Length == 0)
+        {
+            Error = "Vui lòng chọn ít nhất 1 trang.";
+            return;
+        }
+
+        IsCapturing = true;
+        try
+        {
+            foreach (var url in selected)
+            {
+                var multi = await SnapshotService.CaptureAsync(url, Viewports);
+
+                // Default: AI review theo viewport Desktop để giảm chi phí.
+                var desktop = multi.Viewports.LastOrDefault(v => string.Equals(v.ViewportName, "Desktop", StringComparison.OrdinalIgnoreCase))
+                    ?? multi.Viewports.Last();
+
+                var aiText = await AiReviewClient.ReviewAsync(new PageSnapshot(multi.Url, desktop.Html, desktop.ScreenshotPng));
+                Results.Add(new PageResult(multi, aiText));
+            }
+        }
+        catch (Exception ex)
+        {
+            Error = ex.Message;
+        }
+        finally
+        {
+            IsCapturing = false;
+        }
+    }
+
+    private void SelectAll()
+    {
+        foreach (var item in DiscoveredUrls)
+        {
+            item.Selected = true;
+        }
+    }
+
+    private void SelectNone()
+    {
+        foreach (var item in DiscoveredUrls)
+        {
+            item.Selected = false;
+        }
+    }
+
+    private static string ToDataUrl(byte[] png) => $"data:image/png;base64,{Convert.ToBase64String(png)}";
+
+    private static string Truncate(string text, int maxChars = 12_000)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return string.Empty;
+        }
+
+        return text.Length <= maxChars ? text : text[..maxChars];
+    }
+
+    private sealed class DiscoveredUrlItem(string url)
+    {
+        public string Id { get; } = "u_" + Guid.NewGuid().ToString("N");
+        public string Url { get; } = url;
+        public bool Selected { get; set; }
+    }
+
+    private sealed class PageResult
+    {
+        public PageResult(MultiViewportSnapshot snapshot, string? aiFeedback)
+        {
+            Snapshot = snapshot;
+            AiFeedback = aiFeedback;
+        }
+
+        public string Url => Snapshot.Url;
+        public MultiViewportSnapshot Snapshot { get; }
+        public string? AiFeedback { get; }
+
+        public string DesktopHtmlPreview
+        {
+            get
+            {
+                var desktop = Snapshot.Viewports.LastOrDefault(v => string.Equals(v.ViewportName, "Desktop", StringComparison.OrdinalIgnoreCase))
+                    ?? Snapshot.Viewports.Last();
+                return Truncate(desktop.Html);
+            }
+        }
+    }
+}

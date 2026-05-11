@@ -1,0 +1,46 @@
+## Build results
+[Bb]in/
+[Oo]bj/
+
+## Visual Studio
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.rsuser
+*.cache
+*.log
+
+## Rider / VS Code
+.idea/
+.vscode/
+
+## OS files
+.DS_Store
+Thumbs.db
+
+## NuGet
+**/packages/
+*.nupkg
+*.snupkg
+
+## Test results
+TestResults/
+
+## Coverage
+coverage/
+coverage.*
+
+## Publish output
+**/publish/
+
+## ASP.NET Core
+appsettings.*.json
+!appsettings.Development.json
+!appsettings.json
+
+## Playwright artifacts (if any are generated in-repo)
+playwright-report/
+blob-report/
+
